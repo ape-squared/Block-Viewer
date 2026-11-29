@@ -117,6 +117,11 @@ pub struct ParticleManager {
     /// meanwhile, so that what shows is what the editor sets.
     preview: Option<Uuid>,
     pub live: usize,
+    /// The world's origin the positions were last relative to, and its
+    /// regions then: handle, where the region begins from that origin, its
+    /// size (`follow_world`).
+    origin: Option<(u32, u32)>,
+    regions: Vec<(u64, Vec3, glam::Vec2)>,
 }
 
 fn to_u8(c: f32) -> u8 {
@@ -299,7 +304,61 @@ impl ParticleManager {
         );
     }
 
-    /// Release every source (region change, logout).
+    /// The particles follow the world from a frame to the next. Their
+    /// positions are relative to the agent's region: when that region
+    /// changes (a border crossed, a teleport), they are moved to keep their
+    /// place in the world, as LLWorld::shiftRegions does through
+    /// LLViewerPartSim::shift (indra/newview/llworld.cpp,
+    /// llviewerpartsim.cpp); left where they were, the particles of the
+    /// place left showed around the avatar at its arrival. And the
+    /// particles in a region that left the world go with it at once, as
+    /// with LLViewerPartSim::cleanupRegion (called by ~LLViewerRegion,
+    /// llviewerregion.cpp): they no longer count in the limit of the
+    /// place of arrival. (After a teleport the region left stays until its
+    /// simulator closes it: until then its particles are far away, where
+    /// the new origin put them.)
+    fn follow_world(&mut self, world: &World) {
+        let Some(origin) = world.main_origin() else {
+            return;
+        };
+        if let Some(old) = self.origin.replace(origin)
+            && old != origin
+        {
+            let shift = Vec3::new(
+                (old.0 as f64 - origin.0 as f64) as f32,
+                (old.1 as f64 - origin.1 as f64) as f32,
+                0.0,
+            );
+            for s in self.sources.values_mut() {
+                s.ps.shift(shift);
+            }
+            for (_, min, _) in &mut self.regions {
+                *min += shift;
+            }
+        }
+        let gone: Vec<(Vec3, glam::Vec2)> = self
+            .regions
+            .iter()
+            .filter(|(handle, ..)| !world.regions.contains_key(handle))
+            .map(|&(_, min, size)| (min, size))
+            .collect();
+        if !gone.is_empty() {
+            let in_one_gone = |at: Vec3| {
+                gone.iter()
+                    .any(|(min, size)| at.x >= min.x && at.y >= min.y && at.x < min.x + size.x && at.y < min.y + size.y)
+            };
+            for s in self.sources.values_mut() {
+                s.ps.remove_particles(in_one_gone);
+            }
+        }
+        self.regions.clear();
+        self.regions.extend(world.regions.values().filter_map(|region| {
+            let size = glam::Vec2::new(region.heightmap.size_x as f32, region.heightmap.size_y as f32);
+            Some((region.handle, world.region_offset(region.handle)?, size))
+        }));
+    }
+
+    /// Release every source (logout).
     pub fn clear(&mut self, textures: &mut TextureStreamer) {
         for (_, s) in self.sources.drain() {
             textures.release(&s.texture);
@@ -307,6 +366,8 @@ impl ParticleManager {
         self.live = 0;
         self.property_owners.clear();
         self.preview = None;
+        self.origin = None;
+        self.regions.clear();
     }
 
     /// Apply object updates, simulate and build the sorted instance list.
@@ -335,6 +396,7 @@ impl ParticleManager {
     ) {
         let t = Instant::now();
         out.clear();
+        self.follow_world(world);
         // ---- particle system changes carried by object updates: the store
         // lists those objects (no walk over every object each frame), taken
         // in slot order so that the sources keep the seeds a walk gave them

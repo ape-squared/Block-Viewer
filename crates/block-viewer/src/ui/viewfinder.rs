@@ -1,4 +1,4 @@
-//! The photo viewfinder (Preferences › Aurora › Photo mode › Viewfinder):
+//! The photo viewfinder (Preferences › Block › Photo mode › Viewfinder):
 //! the world full screen under a camera's overlay, like an electronic
 //! viewfinder. Its three display levels (DISP), the AF point that hunts,
 //! turns green and beeps, the distance scale with the zone kept sharp, the
@@ -1702,13 +1702,7 @@ impl Viewfinder {
                         block_i18n::tr!("photo-profile-offline")
                     };
                     ui.add_enabled_ui(web_ready, |ui| {
-                        if dock_button(
-                            ui,
-                            p,
-                            Face::Icon("send-filled"),
-                            &web_tip,
-                            panel.destination == Destination::Profile,
-                        ) {
+                        if dock_button(ui, p, Face::Icon("send-filled"), web_tip, panel.destination == Destination::Profile) {
                             out.push(Out::Panel(Action::ShareWeb));
                         }
                     });
